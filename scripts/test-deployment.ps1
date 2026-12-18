@@ -1,4 +1,4 @@
-param([string]$Exe = (Join-Path $PSScriptRoot '..\artifacts\win-x64-framework48\MarkdownEditor.exe'))
+param([string]$Exe = (Join-Path $PSScriptRoot '..\src\MarkdownEditor\bin\Release\net48\MarkdownEditor.exe'))
 $ErrorActionPreference = 'Stop'
 $source = (Resolve-Path -LiteralPath $Exe).Path
 $sourceFolder = Split-Path -Parent $source

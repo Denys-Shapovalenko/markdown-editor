@@ -58,7 +58,7 @@ const paths = {
 function iconKey(button) {
   if (button.dataset.menuTrigger === 'insert-table' || button.id === 'insert-table') return 'table';
   const key = button.dataset.command ?? button.dataset.table ?? button.dataset.tableV2 ?? button.dataset.v2 ?? button.dataset.view ?? button.dataset.file ?? button.dataset.icon;
-  return key === 'pasteMarkdown' ? 'paste' : key;
+  return key === 'pasteMarkdown' ? 'paste' : key === 'docx' ? 'html' : key;
 }
 
 function makeIcon(document, className) {

@@ -1,9 +1,18 @@
+import { t, initializeLocalization, translateElement } from './i18n.js';
 import { MarkdownDocument } from './markdown.js';
 import { addMenuIcons, addToolbarIcons } from './icons.js';
 import { History, bookmark, selectBookmark } from './history.js';
 import { installFeatures } from './features.js';
 import { installViewPreferences } from './view.js';
+import { profileSupports } from './dialects.js';
+import { installCompactChrome } from './compact-chrome.js';
+import { installDocuments } from './documents.js';
+import { installWorkspace } from './workspace-ui.js';
+import { installSpelling } from './spelling.js';
+import { installAuthoring } from './authoring.js';
 
+initializeLocalization(globalThis.__markdownEditorLanguage ?? 'en');
+translateElement(document.documentElement);
 const editor = document.querySelector('#editor');
 const model = new MarkdownDocument(editor);
 const styleSelect = document.querySelector('#block-style');
@@ -20,7 +29,7 @@ for (const menu of appMenus) menu.addEventListener('toggle', () => {
 document.addEventListener('pointerdown', event => { if (!event.target.closest('#menu-bar')) appMenus.forEach(menu => { menu.open = false; }); });
 document.addEventListener('keydown', event => {
   if (event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing) {
-    const key = { f: 'file', e: 'edit', v: 'view', i: 'insert', o: 'format', t: 'table' }[event.key.toLowerCase()];
+    const key = { f: 'file', e: 'edit', v: 'view', i: 'insert', o: 'format', t: 'table', d: 'documents' }[event.key.toLowerCase()];
     if (key) { event.preventDefault(); const menu = document.querySelector(`#menu-bar [data-menu="${key}"]`); appMenus.forEach(item => { item.open = item === menu; }); menu.querySelector('summary').focus(); return; }
   }
   const open = appMenus.find(menu => menu.open);
@@ -30,7 +39,7 @@ document.addEventListener('keydown', event => {
     event.preventDefault(); const index = appMenus.indexOf(open); const next = (index + (event.key === 'ArrowRight' ? 1 : -1) + appMenus.length) % appMenus.length;
     appMenus.forEach((item, i) => { item.open = i === next; }); appMenus[next].querySelector('summary').focus(); return;
   }
-  const items = [...open.querySelectorAll('.menu-popup button:not(:disabled):not([hidden])')];
+  const items = [...open.querySelectorAll('.menu-popup button:not(:disabled):not([hidden])')].filter(button => button.checkVisibility());
   if (event.key === 'ArrowDown' && event.target.matches('#menu-bar summary')) { event.preventDefault(); items[0]?.focus(); return; }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key) || !items.includes(event.target)) return;
   event.preventDefault(); let index = items.indexOf(event.target);
@@ -38,12 +47,17 @@ document.addEventListener('keydown', event => {
   items[index]?.focus();
 });
 document.querySelector('#menu-bar').addEventListener('click', event => {
-  if (event.target.closest('.menu-popup button')) setTimeout(() => appMenus.forEach(menu => { menu.open = false; }), 0);
+  if (event.target.closest('.menu-popup button') && !event.target.closest('[aria-haspopup="menu"]')) setTimeout(() => appMenus.forEach(menu => { menu.open = false; }), 0);
 });
 let savedRange = null;
 let busy = false;
 let activeCell = null;
 let features = null;
+let compactChrome = null;
+let documents = null;
+let workspace = null;
+let spelling = null;
+let sessionFocusPending = false;
 const history = new History(() => ({ document: model.snapshot(), selection: bookmark(editor) }), state => {
   model.restore(state.document); savedRange = null; activeCell = null; selectBookmark(editor, state.selection); rememberSelection();
 });
@@ -51,7 +65,7 @@ const history = new History(() => ({ document: model.snapshot(), selection: book
 document.execCommand('defaultParagraphSeparator', false, 'p');
 document.execCommand('styleWithCSS', false, false);
 
-function post(message) { window.chrome?.webview?.postMessage(message); }
+function post(message) { documents?.changed(message); window.chrome?.webview?.postMessage({ documentId: documents?.activeId ?? 'initial', ...message }); }
 function showNotice(message, error = false) {
   notice.textContent = message; notice.hidden = !message; notice.classList.toggle('error', error);
 }
@@ -165,7 +179,7 @@ function selectedListUnits(range) {
 }
 function listSegment(source, index, tag = source.tagName) {
   const list = document.createElement(tag);
-  if (tag === 'OL' && source.tagName === 'OL') list.start = (Number(source.getAttribute('start')) || 1) + index;
+  if (tag === 'OL' && source.tagName === 'OL') list.start = (source.hasAttribute('start') ? Number(source.getAttribute('start')) : 1) + index;
   return list;
 }
 function mergeAdjacentLists() {
@@ -212,6 +226,35 @@ function toggleList(ordered) {
   if (emptyCaret) { focusAt(replacements.get(units[0])); return; }
   restore();
 }
+function insertCellParagraph(cell, range) {
+  if (!cell.contains(range.endContainer)) { showNotice(t('Select one cell to insert a paragraph.')); return; }
+  const startElement = range.startContainer.nodeType === 3 ? range.startContainer.parentElement : range.startContainer;
+  const startBlock = startElement.closest('p,div');
+  const endElement = range.endContainer.nodeType === 3 ? range.endContainer.parentElement : range.endContainer;
+  const endBlock = endElement.closest('p,div');
+  const spansParagraphs = !range.collapsed && startBlock && cell.contains(startBlock) && startBlock !== endBlock;
+  range.deleteContents();
+  if (spansParagraphs && cell.contains(startBlock)) { range.selectNodeContents(startBlock); range.collapse(false); }
+  const marker = document.createElement('span'); range.insertNode(marker);
+  let block = marker.closest('p,div');
+  if (!block || !cell.contains(block)) {
+    let first = marker; while (first.parentNode !== cell) first = first.parentNode;
+    while (first.previousSibling && !['P', 'DIV'].includes(first.previousSibling.nodeName)) first = first.previousSibling;
+    const originals = JSON.parse(cell.dataset.inlineText ?? '{}');
+    const entries = new Map([...cell.childNodes].map((node, index) => [node, originals[index]]));
+    block = document.createElement('p'); cell.insertBefore(block, first);
+    const moved = {};
+    for (let node = first; node && !['P', 'DIV'].includes(node.nodeName);) {
+      const next = node.nextSibling; if (entries.get(node)) moved[block.childNodes.length] = entries.get(node); block.append(node); node = next;
+    }
+    block.dataset.inlineText = JSON.stringify(moved);
+  }
+  const tail = document.createRange(); tail.selectNodeContents(block); tail.setStartAfter(marker);
+  const next = document.createElement('p'); next.append(tail.extractContents()); marker.remove();
+  if (endBlock && endBlock !== block && cell.contains(endBlock)) { next.append(...endBlock.childNodes); endBlock.remove(); }
+  for (const paragraph of [block, next]) if (!paragraph.textContent && !paragraph.querySelector('img') && paragraph.querySelectorAll('br').length <= 1) paragraph.replaceChildren(document.createElement('br'));
+  block.after(next); focusAt(next); changed();
+}
 function insertParagraph() {
   const range = selectionRange();
   if (!range || protectedSelection()) return;
@@ -226,7 +269,7 @@ function insertParagraph() {
   if (block.tagName === 'LI' && !block.textContent.trim()) {
     const list = block.parentElement;
     const following = list.cloneNode(false); following.removeAttribute('data-source-id');
-    if (following.tagName === 'OL') following.start = (Number(list.getAttribute('start')) || 1) + [...list.children].indexOf(block) + 1;
+    if (following.tagName === 'OL') following.start = (list.hasAttribute('start') ? Number(list.getAttribute('start')) : 1) + [...list.children].indexOf(block) + 1;
     while (block.nextSibling) following.append(block.nextSibling);
     const p = document.createElement('p'); p.append(document.createElement('br'));
     list.after(p); if (following.hasChildNodes()) p.after(following);
@@ -245,14 +288,14 @@ function updateToolbar() {
   const cell = currentCell();
   const range = selectionRange();
   const units = range && !cell ? selectedListUnits(range) : [];
-  document.querySelector('#table-hint').textContent = cell ? `Рядок ${cell.parentElement.rowIndex + 1} · стовпець ${cell.cellIndex + 1}` : 'Оберіть клітинку таблиці';
+  document.querySelector('#table-hint').textContent = cell ? t("Row {0} · column {1}", cell.parentElement.rowIndex + 1, cell.cellIndex + 1) : t('Choose a table cell');
   document.querySelectorAll('[data-table]').forEach(button => {
-    button.disabled = busy || features?.sourceMode || !cell || (button.dataset.table === 'columnDelete' && cell.parentElement.cells.length === 1);
+    button.disabled = busy || features?.sourceMode || !cell;
   });
   const unavailable = busy || features?.sourceMode || protectedSelection();
   for (const button of document.querySelectorAll('[data-command]')) {
     const command = button.dataset.command;
-    button.disabled = unavailable || (Boolean(cell) && command.includes('List'));
+    button.disabled = unavailable || (command === 'strikeThrough' && !profileSupports(model.profile, 'strikethrough')) || (Boolean(cell) && command.includes('List'));
     const listTag = { insertUnorderedList: 'UL', insertOrderedList: 'OL' }[command];
     const pressed = listTag ? units.length > 0 && units.every(unit => unit.tagName === 'LI' && unit.parentElement.tagName === listTag) : Boolean(range) && document.queryCommandState(command);
     button.setAttribute('aria-pressed', String(pressed));
@@ -260,26 +303,28 @@ function updateToolbar() {
   styleSelect.disabled = unavailable || Boolean(cell);
   const heading = elementAtCursor()?.closest?.('p,h1,h2,h3,h4,h5,h6');
   styleSelect.value = heading?.tagName.toLowerCase() ?? 'p';
-  document.querySelector('#insert-table').disabled = unavailable || Boolean(cell);
+  document.querySelector('#insert-table').disabled = unavailable || Boolean(cell) || !profileSupports(model.profile, 'tables');
   features?.tables.update();
+  compactChrome?.update(Boolean(cell) && !features?.sourceMode, busy);
 }
 function changed(kind = 'command', record = true) {
+  compactChrome?.close();
   if (!editor.hasChildNodes()) { const p = document.createElement('p'); p.append(document.createElement('br')); editor.append(p); }
   const dirty = features?.dirty ?? model.dirty;
-  document.querySelector('#document-state').textContent = dirty ? 'Є незбережені зміни' : 'Усі зміни збережено';
-  document.querySelector('#header-document-state').textContent = `${document.querySelector('#file-name').textContent}${dirty ? ' •' : ''}`;
-  document.querySelector('#footer-status').textContent = dirty ? 'Редагування документа' : 'Готово до роботи';
+  document.querySelector('#document-state').textContent = dirty ? t('Unsaved changes') : t('All changes saved');
+  document.title = `${dirty ? '* ' : ''}${document.querySelector('#file-name').textContent} — ${t('Markdown Editor')}`;
   const clone = editor.cloneNode(true); clone.querySelectorAll('.opaque').forEach(node => node.remove());
   const count = (clone.textContent.trim().match(/\S+/g) ?? []).length;
-  document.querySelector('#word-count').textContent = `${count} слів`;
+  document.querySelector('#word-count').textContent = t("{0} words", count);
   if (record && !features?.composing) history.commit(kind);
-  post({ type: 'changed', dirty }); updateToolbar(); features?.update();
+  post({ type: 'changed', dirty }); updateToolbar(); features?.update(); spelling?.update();
 }
 function command(name, value = null) {
   if (busy) return;
+  if (name === 'strikeThrough' && !profileSupports(model.profile, 'strikethrough')) return;
   restoreSelection();
   history.before();
-  if (protectedSelection()) { showNotice('Захищені блоки не можна змінювати. Виберіть текст поза ними.'); return; }
+  if (protectedSelection()) { showNotice(t('Protected blocks cannot be changed. Select text outside them.')); return; }
   if (currentCell() && (name.includes('List') || name === 'formatBlock')) return;
   if (name === 'insertUnorderedList' || name === 'insertOrderedList') toggleList(name === 'insertOrderedList');
   else document.execCommand(name, false, value);
@@ -299,7 +344,8 @@ editor.addEventListener('click', event => {
   const cell = event.target.closest('td,th');
   if (cell) {
     activeCell = cell;
-    if (!cell.contains(selectionRange()?.startContainer)) focusAt(cell);
+    const range = selectionRange();
+    if (!range || !range.intersectsNode(cell)) focusAt(cell);
     rememberSelection(); updateToolbar();
   }
 });
@@ -316,7 +362,7 @@ styleSelect.addEventListener('change', () => {
   command('formatBlock', value);
 });
 for (const button of document.querySelectorAll('[data-file]')) button.addEventListener('click', () => {
-  if (!window.chrome?.webview) { showNotice('Файлові команди доступні в настільній програмі Windows.'); return; }
+  if (!window.chrome?.webview) { showNotice(t('File commands are available in the Windows desktop application.')); return; }
   post({ type: 'command', command: button.dataset.file });
 });
 
@@ -359,25 +405,11 @@ function addRow(table, afterRow = table.rows[table.rows.length - 1]) {
 }
 for (const button of document.querySelectorAll('[data-table]')) button.addEventListener('click', () => {
   if (busy) return;
+  if (['rowDelete', 'columnDelete'].includes(button.dataset.table)) { features.tables.run(button.dataset.table); return; }
   restoreSelection(); const cell = currentCell(); if (!cell) return;
   const table = cell.closest('table'); const row = cell.parentElement;
   const index = cell.cellIndex; const action = button.dataset.table;
   if (action === 'rowAdd') focusAt(addRow(table, row).cells[index]);
-  if (action === 'rowDelete') {
-    if (table.rows.length === 1) {
-      const p = document.createElement('p'); p.append(document.createElement('br')); table.replaceWith(p); focusAt(p);
-    } else if (row.rowIndex === 0) {
-      const alignment = [...row.cells].map(header => header.style.textAlign);
-      const following = table.rows[1]; const heading = document.createElement('tr');
-      [...following.cells].forEach((original, i) => {
-        const header = document.createElement('th'); header.style.textAlign = alignment[i];
-        header.append(...original.childNodes); heading.append(header);
-      });
-      following.remove(); row.replaceWith(heading); focusAt(heading.cells[index]);
-    } else {
-      const previous = table.rows[row.rowIndex - 1]; row.remove(); focusAt(previous.cells[index]);
-    }
-  }
   if (action === 'columnAdd' || action === 'columnAddLeft') {
     const left = action === 'columnAddLeft';
     for (const r of table.rows) {
@@ -385,11 +417,6 @@ for (const button of document.querySelectorAll('[data-table]')) button.addEventL
       if (left) r.cells[index].before(next); else r.cells[index].after(next);
     }
     focusAt(row.cells[left ? index : index + 1]);
-  }
-  if (action === 'columnDelete') {
-    if (row.cells.length === 1) { showNotice('У таблиці має залишитися хоча б один стовпець.'); return; }
-    for (const r of table.rows) r.cells[index].remove();
-    focusAt(row.cells[Math.min(index, row.cells.length - 1)]);
   }
   if (action === 'delete') {
     const p = document.createElement('p'); p.append(document.createElement('br')); table.replaceWith(p); focusAt(p);
@@ -413,7 +440,7 @@ function showContextMenu(x, y) {
 editor.addEventListener('contextmenu', event => {
   event.preventDefault();
   if (busy) return;
-  if (event.target.closest('.opaque')) { showNotice('Цей захищений блок зберігається без змін.'); return; }
+  if (event.target.closest('.opaque')) { showNotice(t('This protected block is saved unchanged.')); return; }
   const cell = event.target.closest('td,th'); activeCell = cell;
   const range = document.caretRangeFromPoint(event.clientX, event.clientY);
   const existing = selectionRange();
@@ -447,26 +474,40 @@ editor.addEventListener('beforeinput', event => {
   if (event.inputType === 'historyUndo' || event.inputType === 'historyRedo') { event.preventDefault(); if (!busy) features.undo(event.inputType === 'historyRedo'); return; }
   if (busy || ['insertFromPaste', 'insertFromDrop', 'deleteByCut'].includes(event.inputType) || protectedSelection()) {
     event.preventDefault();
-    if (protectedSelection()) showNotice('Захищений блок зберігається без змін.');
+    if (protectedSelection()) showNotice(t('The protected block is saved unchanged.'));
     return;
   }
-  if (event.inputType === 'insertParagraph' && !event.isComposing && !currentCell()) {
-    if (insertParagraph() !== false) event.preventDefault();
+  if (event.inputType === 'insertParagraph' && !event.isComposing) {
+    const cell = currentCell();
+    if (cell) { event.preventDefault(); const range = selectionRange(); if (range && cell.contains(range.startContainer)) insertCellParagraph(cell, range); }
+    else if (insertParagraph() !== false) event.preventDefault();
     return;
   }
   // Also protect a block directly adjacent to a collapsed deletion range.
   if (event.inputType.startsWith('delete')) {
     for (const target of event.getTargetRanges()) {
       const range = document.createRange(); range.setStart(target.startContainer, target.startOffset); range.setEnd(target.endContainer, target.endOffset);
-      if (protectedSelection(range)) { event.preventDefault(); showNotice('Захищений блок не можна видалити.'); return; }
+      if (protectedSelection(range)) { event.preventDefault(); showNotice(t('The protected block cannot be deleted.')); return; }
     }
   }
 });
 for (const name of ['drop', 'dragstart']) editor.addEventListener(name, event => event.preventDefault());
+// Files dragged from Explorer: the host needs their full paths, which WebView2 exposes only through additional objects.
+const hasDroppedFiles = event => [...(event.dataTransfer?.types ?? [])].includes('Files');
+for (const name of ['dragenter', 'dragover']) document.addEventListener(name, event => {
+  if (!hasDroppedFiles(event)) return;
+  event.preventDefault(); event.dataTransfer.dropEffect = 'copy';
+});
+document.addEventListener('drop', event => {
+  if (!hasDroppedFiles(event)) return;
+  event.preventDefault();
+  const files = [...event.dataTransfer.files];
+  if (files.length) window.chrome?.webview?.postMessageWithAdditionalObjects({ type: 'dropFiles' }, files);
+});
 document.addEventListener('keydown', event => {
   if (event.target.matches('input,textarea,select') && event.target.id !== 'source-editor') return;
   if ((event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) && selectionRange() && !busy) {
-    event.preventDefault(); const rect = selectionRange().getBoundingClientRect(); showContextMenu(rect.left, rect.bottom); return;
+    event.preventDefault(); const range = selectionRange(); spelling?.contextAt(range); const rect = range.getBoundingClientRect(); showContextMenu(rect.left, rect.bottom); return;
   }
   const modifier = event.ctrlKey || event.metaKey;
   if (modifier && !event.altKey && !tableDialog.open) {
@@ -480,9 +521,9 @@ document.addEventListener('keydown', event => {
   if (busy || !selectionRange()) return;
   const cell = currentCell();
   if (event.key === 'Enter' && event.shiftKey && !cell && elementAtCursor()?.closest?.('h1,h2,h3,h4,h5,h6')) {
-    event.preventDefault(); showNotice('Заголовок займає один рядок. Натисніть Enter, щоб створити наступний абзац.'); return;
+    event.preventDefault(); showNotice(t('A heading occupies one line. Press Enter to create the next paragraph.')); return;
   }
-  if (cell && ['Tab', 'Enter'].includes(event.key)) {
+  if (cell && (event.key === 'Tab' || (event.key === 'Enter' && modifier))) {
     event.preventDefault();
     const table = cell.closest('table'); const cells = [...table.querySelectorAll('th,td')];
     const step = event.key === 'Enter' ? (event.shiftKey ? -cell.parentElement.cells.length : cell.parentElement.cells.length) : event.shiftKey ? -1 : 1;
@@ -493,13 +534,13 @@ document.addEventListener('keydown', event => {
   } else if (event.key === 'Tab' && elementAtCursor()?.closest?.('li')) { event.preventDefault(); features.indent(event.shiftKey); }
 });
 
-function load(markdown, name = 'Без назви') {
-  if (new TextEncoder().encode(markdown).length > 5 * 1024 * 1024) throw new Error('Файл перевищує ліміт 5 MiB.');
-  const info = model.load(markdown); savedRange = null; activeCell = null; closeContextMenu();
-  features?.reset(); history.reset();
+function load(markdown, name = t('Untitled'), options = {}) {
+  if (new TextEncoder().encode(markdown).length > 5 * 1024 * 1024) throw new Error(t('The file exceeds the 5 MiB limit.'));
+  const profile = features?.profiles.loadSelection(options.documentKey, options.profile) ?? { id: 'gfm' };
+  const info = model.load(markdown, profile); savedRange = null; activeCell = null; closeContextMenu(); compactChrome?.close();
+  features?.reset(); history.reset(); spelling?.reset();
   document.querySelector('#file-name').textContent = name;
-  document.querySelector('#header-document-state').textContent = name;
-  showNotice(info.protectedBlocks ? `Захищених блоків: ${info.protectedBlocks}. Вони збережуться у Markdown без змін.` : '');
+  showNotice(info.protectedBlocks ? t("Protected blocks: {0}. They will be saved unchanged in Markdown.", info.protectedBlocks) : '');
   changed('load', false); return info;
 }
 async function receive(message) {
@@ -508,28 +549,44 @@ async function receive(message) {
     if (busy) closeContextMenu();
     document.body.classList.toggle('busy', busy);
     document.querySelectorAll('[data-file], [data-table]').forEach(button => button.disabled = busy);
-    updateToolbar(); features?.update(); return;
+    updateToolbar(); features?.update();
+    if (!busy && sessionFocusPending) focusDocument();
+    return;
   }
   const response = { type: 'response', requestId: message.requestId };
   try {
-    if (message.type === 'load') Object.assign(response, load(message.payload.markdown, message.payload.name));
+    if (documents?.receive(message, response) || workspace?.receive(message)) { /* Workspace commands. */ }
+    else if (message.type === 'load') Object.assign(response, load(message.payload.markdown, message.payload.name, message.payload));
     else if (message.type === 'export') response.markdown = features.getSource();
-    else if (message.type === 'state') response.dirty = features.dirty;
-    else if (message.type === 'saved') { features.applySource(); model.markSaved(); document.querySelector('#file-name').textContent = message.payload.name; changed('saved', false); }
+    else if (message.type === 'prepareSave') { response.markdown = await features.prepareSave(); response.cancelled = response.markdown === null; }
+    else if (message.type === 'prepareExport') { response.cancelled = !await features.prepareExport(); }
+    else if (message.type === 'replaceDraft') { response.cancelled = !await features.replaceDraft(message.payload.markdown, message.payload.profile); }
+    else if (message.type === 'state') { response.dirty = features.dirty; response.reusableBlank = features.reusableBlank; }
+    else if (message.type === 'saved') { features.applySource(); model.markSaved(); features.profiles.saved(message.payload.documentKey); document.querySelector('#file-name').textContent = message.payload.name; changed('saved', false); }
     else if (message.type === 'awaitImages') {
       await Promise.race([Promise.allSettled([...document.querySelectorAll('#print-document img,#editor img')].filter(img => img.hasAttribute('src')).map(img => img.decode())), new Promise(resolve => setTimeout(resolve, 5000))]);
       await document.fonts.ready;
     }
-    else if (features.receive(message, response)) { /* Feature-specific host requests. */ }
-    else throw new Error('Невідома команда оболонки.');
+    else if (await features.receive(message, response)) { /* Feature-specific host requests. */ }
+    else throw new Error(t('Unknown host command.'));
   } catch (error) { response.error = error.message; showNotice(error.message, true); }
+  if (message.type === 'activateDocument' && !response.error) { sessionFocusPending = true; if (!busy) focusDocument(); }
   post(response); return response;
 }
+function focusDocument() { sessionFocusPending = false; if (features.sourceMode) features.focusSource(); else restoreSelection(); }
 window.chrome?.webview?.addEventListener('message', event => receive(event.data));
 // The same editor can be embedded in another shell without WinForms dependencies.
-features = installFeatures({ editor, model, history, post, changed, showNotice, selectionRange, elementAtCursor, protectedSelection, focusAt, rememberSelection, restoreSelection, currentCell, command, get busy() { return busy; } });
+features = installFeatures({ editor, model, history, post, changed, showNotice, selectionRange, elementAtCursor, protectedSelection, focusAt, rememberSelection, restoreSelection, currentCell, command, updateChrome: sourceMode => { compactChrome?.update(Boolean(currentCell()) && !sourceMode, busy); spelling?.update(); }, get busy() { return busy; } });
 addToolbarIcons(document.querySelector('#table-tools'));
 for (const button of document.querySelectorAll('#table-tools button')) button.addEventListener('pointerdown', event => event.preventDefault());
+compactChrome = installCompactChrome({ rememberSelection });
 installViewPreferences({ editor });
-window.markdownEditor = Object.freeze({ load, export: () => features.getSource(), get dirty() { return features.dirty; }, receive, features });
+documents = installDocuments({ post, load, features, get busy() { return busy || features.composing || Boolean(document.querySelector('dialog[open]')); },
+  capture() { return { document: model.snapshot(), savedSource: model.savedSource, selection: bookmark(editor), history: { past: history.past, future: history.future, present: history.present }, featureState: features.captureSession(), documentKey: features.profiles.documentKey, name: document.querySelector('#file-name').textContent, y: scrollY, notice: notice.textContent, recovery: { markdown: features.getSource(), savedMarkdown: model.savedSource, profile: model.profile } }; },
+  restore(state) { model.restore(state.document); model.savedSource = state.savedSource; features.profiles.loadSelection(state.documentKey, model.profile); features.restoreSession(state.featureState); Object.assign(history, state.history); history.breakGroup(); savedRange = null; activeCell = null; closeContextMenu(); compactChrome.close(); document.querySelector('#file-name').textContent = state.name; selectBookmark(editor, state.selection); rememberSelection(); showNotice(state.notice); changed('tab', false); scrollTo(0, state.y); }
+});
+workspace = installWorkspace({ post, get busy() { return busy; }, get documentKey() { return features.profiles.documentKey; } });
+spelling = installSpelling({ editor, history, changed, showNotice, rememberSelection, get busy() { return busy; }, get documentId() { return documents.activeId; }, get documentKey() { return features.profiles.documentKey; } });
+const authoring = installAuthoring({ editor, model, features, post, showNotice, rememberSelection, restoreSelection, get busy() { return busy; }, get documentId() { return documents.activeId; }, get documentKey() { return features.profiles.documentKey; }, get documentName() { return document.querySelector('#file-name').textContent; } });
+window.markdownEditor = Object.freeze({ load, export: () => features.getSource(), get dirty() { return features.dirty; }, receive, features, documents, spelling, authoring });
 changed(); post({ type: 'ready' });

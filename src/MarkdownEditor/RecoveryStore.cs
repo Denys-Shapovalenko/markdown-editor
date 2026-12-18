@@ -5,7 +5,7 @@ using System.Text.Json;
 
 namespace MarkdownEditor;
 
-internal sealed record RecoveryDraft(int Version, string? Path, string Markdown, string SavedMarkdown, byte[]? DiskBytes, DateTime UpdatedUtc, int ProcessId, long ProcessStartedTicks);
+internal sealed record RecoveryDraft(int Version, string? Path, string Markdown, string SavedMarkdown, byte[]? DiskBytes, DateTime UpdatedUtc, int ProcessId, long ProcessStartedTicks, JsonElement? Profile = null);
 internal sealed record RecoveryEntry(string File, RecoveryDraft Draft);
 
 internal sealed class RecoveryStore
@@ -23,7 +23,16 @@ internal sealed class RecoveryStore
     private static void Validate(RecoveryDraft draft)
     {
         if (draft.Version != 1 || draft.Markdown is null || draft.SavedMarkdown is null || Encoding.UTF8.GetByteCount(draft.Markdown) > DocumentFiles.MaxBytes || Encoding.UTF8.GetByteCount(draft.SavedMarkdown) > DocumentFiles.MaxBytes || draft.DiskBytes?.Length > DocumentFiles.MaxBytes)
-            throw new IOException("Некоректна або завелика чернетка відновлення.");
+            throw new IOException(L.Text("Invalid or oversized recovery draft."));
+        if (draft.Profile is { ValueKind: not JsonValueKind.Null } profile)
+        {
+            var ids = new[] { "gfm", "commonmark", "gitlab", "php-extra", "kramdown", "mkdocs", "obsidian" };
+            var extensions = new[] { "tables", "footnotes", "definitions", "attributes", "abbreviations", "admonitions", "math", "mermaid" };
+            if (profile.ValueKind != JsonValueKind.Object || !profile.TryGetProperty("id", out var id) || id.ValueKind != JsonValueKind.String || !ids.Contains(id.GetString()) ||
+                !profile.TryGetProperty("extensions", out var options) || options.ValueKind != JsonValueKind.Array || options.GetArrayLength() > extensions.Length ||
+                options.EnumerateArray().Any(option => option.ValueKind != JsonValueKind.String || !extensions.Contains(option.GetString())) || (id.GetString() != "mkdocs" && options.GetArrayLength() != 0))
+                throw new IOException(L.Text("Invalid document profile options."));
+        }
     }
     private void WriteFile(string target, RecoveryDraft draft)
     {
@@ -68,7 +77,7 @@ internal sealed class RecoveryStore
     public void Remove(RecoveryEntry entry)
     {
         var path = System.IO.Path.GetFullPath(entry.File);
-        if (System.IO.Path.GetDirectoryName(path) != directory || !Guid.TryParseExact(System.IO.Path.GetFileNameWithoutExtension(path), "N", out _) || System.IO.Path.GetExtension(path) != ".json") throw new IOException("Некоректний шлях чернетки.");
+        if (System.IO.Path.GetDirectoryName(path) != directory || !Guid.TryParseExact(System.IO.Path.GetFileNameWithoutExtension(path), "N", out _) || System.IO.Path.GetExtension(path) != ".json") throw new IOException(L.Text("Invalid recovery draft path."));
         if (File.Exists(path)) File.Delete(path);
     }
 }

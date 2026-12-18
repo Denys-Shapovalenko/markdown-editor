@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTableTools } from './ui-helpers.js';
 import { readFile } from 'node:fs/promises';
 import MarkdownIt from 'markdown-it';
 const independentMarkdown = new MarkdownIt({ html: false });
@@ -15,7 +16,7 @@ async function select(page, selector, start = 0, end = null) {
     document.dispatchEvent(new Event('selectionchange'));
   }, { start, end });
 }
-test.beforeEach(async ({ page }) => { await page.goto('/'); await page.waitForFunction(() => window.markdownEditor); });
+test.beforeEach(async ({ page }) => { await page.addInitScript(() => { window.__markdownEditorLanguage = 'uk'; }); await page.goto('/'); await page.waitForFunction(() => window.markdownEditor); });
 
 test('imports all supported structures and returns an unedited file exactly', async ({ page }) => {
   await load(page, supported);
@@ -204,10 +205,13 @@ test('table creation, text, Tab, Enter, rows and columns', async ({ page }) => {
   await page.keyboard.type('Назва'); await page.keyboard.press('Tab'); await page.keyboard.type('Стан');
   await page.keyboard.press('Tab'); await page.keyboard.type('a|b'); await page.keyboard.press('Tab'); await page.keyboard.type('Готово');
   await page.keyboard.press('Tab'); await expect(page.locator('#editor tr')).toHaveCount(3);
+  await openTableTools(page);
   await page.getByRole('button', { name: '+ Стовпець праворуч', exact: true }).click();
   await expect(page.locator('#editor th')).toHaveCount(3);
+  await openTableTools(page);
   await page.getByRole('button', { name: '− Стовпець', exact: true }).click();
   await expect(page.locator('#editor th')).toHaveCount(2);
+  await openTableTools(page);
   await page.getByRole('button', { name: '− Рядок', exact: true }).click();
   await expect(page.locator('#editor tr')).toHaveCount(2);
   const markdown = await output(page); expect(markdown).toContain('a\\|b');

@@ -7,11 +7,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <AssemblyName>MarkdownEditor</AssemblyName>
-    <Version>2.5.0</Version>
+    <Version>2.9.3</Version>
     <PlatformTarget>x64</PlatformTarget>
     <ApplicationIcon>..\..\assets\markdown-editor.ico</ApplicationIcon>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="..\Shared\Localization.cs" Link="Localization.cs" />
+    <EmbeddedResource Include="..\Shared\strings.tsv" LogicalName="MarkdownEditor.strings.tsv" />
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net48" Version="1.0.3" PrivateAssets="All" />
     <Reference Include="System.IO.Compression" />
     <EmbeddedResource Include="$(AppBundlePath)" LogicalName="MarkdownEditor.bundle.zip" />

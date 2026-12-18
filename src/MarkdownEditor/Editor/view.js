@@ -1,3 +1,4 @@
+import { t } from './i18n.js';
 const STORAGE_KEY = 'markdown-editor.view-preferences.v1';
 const FONT_SIZES = [14, 16, 18, 20, 22, 24];
 
@@ -43,7 +44,7 @@ export function installViewPreferences({ editor }) {
     document.body.classList.toggle('full-width', !preferences.pageLayout);
     document.body.classList.toggle('focus-mode', preferences.focus);
     document.body.classList.toggle('typewriter-mode', preferences.typewriter);
-    const themeLabel = preferences.theme === 'dark' ? 'Світла тема' : 'Темна тема';
+    const themeLabel = preferences.theme === 'dark' ? t('Light theme') : t('Dark theme');
     buttons.theme.querySelector('.menu-label').textContent = themeLabel;
     buttons.theme.setAttribute('aria-label', themeLabel);
     for (const [key, pressed] of [['focus', preferences.focus], ['typewriter', preferences.typewriter]])
@@ -69,7 +70,11 @@ export function installViewPreferences({ editor }) {
       const footerTop = document.querySelector('footer')?.getBoundingClientRect().top ?? window.innerHeight;
       const targetY = (toolbarBottom + footerTop) / 2;
       const offset = caretY - targetY;
-      if (Math.abs(offset) > 1) window.scrollBy(0, offset);
+      if (Math.abs(offset) > 1) {
+        const previousScroll = window.scrollY; window.scrollBy(0, offset);
+        // Recheck after scrolling in case sticky controls or viewport geometry moved.
+        if (window.scrollY !== previousScroll) requestAnimationFrame(centerCaret);
+      }
     });
   }
   function change(update) { update(); sync(); save(); }

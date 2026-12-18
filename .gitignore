@@ -16,3 +16,4 @@ artifacts/
 !.env.example
 
 /docs/
+/AGENTS.md

@@ -4,6 +4,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows.Forms;
+using MarkdownEditor;
 
 internal static class Program
 {
@@ -25,7 +26,7 @@ internal static class Program
                 Arguments = string.Join(" ", args.Select(QuoteArgument)),
                 UseShellExecute = false
             };
-            using var app = Process.Start(start) ?? throw new IOException("Не вдалося запустити Markdown Редактор.");
+            using var app = Process.Start(start) ?? throw new IOException(L.Text("Could not start Markdown Editor."));
             if (args.Length == 2 && args[0] == "--test-crash-session")
             {
                 var ready = Path.Combine(Path.GetFullPath(args[1]), "crash-session-ready.json");
@@ -44,7 +45,7 @@ internal static class Program
                 if (!app.WaitForExit(60000))
                 {
                     try { app.Kill(); } catch (InvalidOperationException) { }
-                    throw new TimeoutException("Перевірка редактора не завершилася за 60 секунд.");
+                    throw new TimeoutException(L.Text("The editor test did not finish within 60 seconds."));
                 }
                 return app.ExitCode;
             }
@@ -60,7 +61,7 @@ internal static class Program
             }
             catch { }
             if (args.Length == 0 || !TestModes.Contains(args[0], StringComparer.Ordinal))
-                MessageBox.Show("Не вдалося запустити Markdown Редактор.\r\n\r\n" + ex.Message, "Markdown Редактор", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(L.Text("Could not start Markdown Editor.") + "\r\n\r\n" + ex.Message, L.Text("Markdown Editor"), MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -78,7 +79,7 @@ internal static class Program
     private static string ExtractBundle()
     {
         using var bundle = Assembly.GetExecutingAssembly().GetManifestResourceStream("MarkdownEditor.bundle.zip")
-            ?? throw new InvalidOperationException("У програмі відсутні вбудовані файли редактора.");
+            ?? throw new InvalidOperationException(L.Text("The application is missing its embedded editor files."));
         using var sha = SHA256.Create();
         var hash = BitConverter.ToString(sha.ComputeHash(bundle)).Replace("-", "").ToLowerInvariant();
         bundle.Position = 0;
@@ -99,7 +100,7 @@ internal static class Program
                     var relative = entry.FullName.Replace('/', Path.DirectorySeparatorChar);
                     var destination = Path.GetFullPath(Path.Combine(temporary, relative));
                     if (!destination.StartsWith(temporary + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                        throw new InvalidDataException("Архів містить некоректний шлях.");
+                        throw new InvalidDataException(L.Text("The archive contains an invalid path."));
                     if (entry.Name.Length == 0 || entry.FullName.EndsWith("/", StringComparison.Ordinal))
                     {
                         Directory.CreateDirectory(destination);
@@ -111,7 +112,7 @@ internal static class Program
                     input.CopyTo(output);
                 }
             }
-            if (!File.Exists(Path.Combine(temporary, AppName))) throw new InvalidDataException("В архіві відсутній виконуваний файл редактора.");
+            if (!File.Exists(Path.Combine(temporary, AppName))) throw new InvalidDataException(L.Text("The archive is missing the editor executable."));
             try { Directory.Move(temporary, target); }
             catch (IOException) when (File.Exists(Path.Combine(target, AppName))) { Directory.Delete(temporary, recursive: true); }
             return target;

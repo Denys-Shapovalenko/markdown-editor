@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openTableTools } from './ui-helpers.js';
 import MarkdownIt from 'markdown-it';
 const markdown = new MarkdownIt();
 const out = page => page.evaluate(() => window.markdownEditor.export());
@@ -10,7 +11,7 @@ async function caret(page, selector, start = 0, end = start) {
     document.querySelector('#editor').focus(); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); document.dispatchEvent(new Event('selectionchange'));
   }, { start, end });
 }
-test.beforeEach(async ({ page }) => { await page.goto('/'); await page.waitForFunction(() => window.markdownEditor); });
+test.beforeEach(async ({ page }) => { await page.addInitScript(() => { window.__markdownEditorLanguage = 'uk'; }); await page.goto('/'); await page.waitForFunction(() => window.markdownEditor); });
 async function clickMenu(page, selector) {
   const item = page.locator(`#menu-bar ${selector}`).first();
   const group = item.locator('xpath=ancestor::details[1]');
@@ -33,14 +34,14 @@ test('view preferences change presentation only and persist across reloads', asy
   }));
   expect(enlargedPage.width).toBe(initialPageWidth);
   expect(enlargedPage.height).toBe(550);
-  expect(enlargedPage.toolbarHeight).toBe(50);
+  expect(enlargedPage.toolbarHeight).toBe(40);
   for (let i = 0; i < 3; i++) await clickMenu(page, '[data-view="fontUp"]');
   const maxTextPage = await page.evaluate(() => ({
     width: document.querySelector('main').getBoundingClientRect().width,
     height: document.querySelector('#editor').getBoundingClientRect().height,
     toolbarHeight: document.querySelector('.toolbar').getBoundingClientRect().height
   }));
-  expect(maxTextPage).toEqual({ width: initialPageWidth, height: 550, toolbarHeight: 50 });
+  expect(maxTextPage).toEqual({ width: initialPageWidth, height: 550, toolbarHeight: 40 });
   for (let i = 0; i < 3; i++) await clickMenu(page, '[data-view="fontDown"]');
   expect(await out(page)).toBe(source);
   expect(await page.evaluate(() => window.markdownEditor.dirty)).toBe(false);
@@ -138,7 +139,7 @@ test('typing groups undo and redo, restores caret, and respects saved baseline',
 });
 test('history restores table deletion and original raw protected records', async ({ page }) => {
   const source = '| A | B |\r\n| --- | --- |\r\n| X | Y |\r\n\r\n<div>Unknown</div>\r\n';
-  await load(page, source); await page.locator('#editor td').first().click(); await page.locator('#table-tools [data-table="rowDelete"]').click();
+  await load(page, source); await page.locator('#editor td').first().click(); await openTableTools(page); await page.locator('#table-tools [data-table="rowDelete"]').click();
   await page.keyboard.press('Control+z'); expect(await out(page)).toBe(source);
   await page.keyboard.press('Control+y'); expect(await out(page)).not.toContain('| X | Y |'); expect(await out(page)).toContain('<div>Unknown</div>');
 });
@@ -222,7 +223,7 @@ test('table selection alone preserves exact raw Markdown; columns move and align
 test('bulk row deletion promotes header and can be undone', async ({ page }) => {
   const source = '| A | B |\n| --- | --- |\n| X | Y |\n| M | N |\n'; await load(page, source);
   await page.locator('#editor th').first().click(); await page.locator('#editor tr').nth(1).locator('td').last().click({ modifiers: ['Shift'] });
-  await page.locator('#table-tools [data-table="rowDelete"]').click(); await expect(page.locator('#editor th')).toHaveText(['M', 'N']);
+  await openTableTools(page); await page.locator('#table-tools [data-table="rowDelete"]').click(); await expect(page.locator('#editor th')).toHaveText(['M', 'N']);
   await page.keyboard.press('Control+z'); expect(await out(page)).toBe(source);
 });
 test('Excel HTML paste shows losses, rejects scripts, and preserves rectangular cell coordinates', async ({ page }) => {
@@ -250,18 +251,80 @@ test('editing one protected block source preserves others and undo restores raw 
   const source = 'Text\n\n<div>One</div>\n\n<custom>Two</custom>\n'; await load(page, source);
   await page.locator('.opaque').first().evaluate(node => { const r = document.createRange(); r.selectNodeContents(node); window.getSelection().removeAllRanges(); window.getSelection().addRange(r); document.dispatchEvent(new Event('selectionchange')); });
   await clickMenu(page, '[data-v2="blockSource"]'); await page.locator('#block-source-text').fill('## New\n'); await page.locator('#block-source-dialog button[type=submit]').click();
+  await expect(page.locator('#source-review-dialog')).toBeVisible();
+  await page.locator('[data-review="cancel"]').click(); expect(await out(page)).toBe(source);
+  await expect(page.locator('#block-source-dialog')).toBeVisible();
+  await page.locator('#block-source-dialog button[type=submit]').click();
+  await page.locator('[data-review="confirm"]').click();
+  await expect(page.locator('#editor h2')).toHaveText('New');
   expect(await out(page)).toContain('## New'); expect(await out(page)).toContain('<custom>Two</custom>');
   await page.keyboard.press('Control+z'); expect(await out(page)).toBe(source);
 });
 test('outline follows headings and keyboard can navigate to a selected heading', async ({ page }) => {
   await load(page, '# A\n\nText\n\n## B\n');
-  const centerBefore = await page.locator('main').evaluate(node => { const r = node.getBoundingClientRect(); return r.left + r.width / 2; });
   await clickMenu(page, '[data-v2="outline"]');
-  const centerWithOutline = await page.locator('main').evaluate(node => { const r = node.getBoundingClientRect(); return r.left + r.width / 2; });
-  expect(centerWithOutline).toBe(centerBefore);
+  const centers = await page.evaluate(() => {
+    const document = window.document.querySelector('main').getBoundingClientRect();
+    const pane = window.document.querySelector('#document-pane').getBoundingClientRect();
+    return { document: document.left + document.width / 2, pane: pane.left + pane.width / 2 };
+  });
+  expect(Math.abs(centers.document - centers.pane)).toBeLessThan(1);
   await expect(page.locator('#outline button')).toHaveText(['A', 'B']); await page.locator('#outline button').last().focus(); await page.keyboard.press('Enter');
   expect(await page.evaluate(() => { const node = window.getSelection().anchorNode; return (node.nodeType === 3 ? node.parentElement : node).closest('h2')?.textContent; })).toBe('B');
 });
+
+for (const width of [760, 1160, 1920]) {
+  for (const layout of ['page', 'full']) {
+    test(`outline and ${layout} document occupy separate columns at ${width}px`, async ({ page }) => {
+      await page.setViewportSize({ width, height: width === 760 ? 600 : 900 });
+      const source = Array.from({ length: 40 }, (_, index) => `## Section ${index + 1}: a heading that wraps in the outline\n\n${'Document text stays inside its own column. '.repeat(10)}`).join('\n\n') + '\n';
+      await load(page, source);
+      await clickMenu(page, `[data-view-layout="${layout}"]`);
+      const originalWidth = await page.locator('main').evaluate(node => node.getBoundingClientRect().width);
+      await clickMenu(page, '[data-v2="outline"]');
+      async function geometry() {
+        return page.evaluate(() => {
+          const outline = document.querySelector('#outline');
+          const sidebar = outline.getBoundingClientRect();
+          const pane = document.querySelector('#document-pane').getBoundingClientRect();
+          const main = document.querySelector('main').getBoundingClientRect();
+          const content = document.querySelector('#source-editor:not([hidden])') ?? document.querySelector('#editor');
+          const text = content.getBoundingClientRect();
+          return { sidebarRight: sidebar.right, sidebarBottom: sidebar.bottom, paneLeft: pane.left, paneRight: pane.right, textLeft: text.left, textRight: text.right, centerDifference: Math.abs(main.left + main.width / 2 - pane.left - pane.width / 2), sidebarScrollable: outline.scrollHeight > outline.clientHeight, footerTop: document.querySelector('footer').getBoundingClientRect().top };
+        });
+      }
+      await expect.poll(async () => { const g = await geometry(); return g.sidebarBottom <= g.footerTop; }).toBe(true);
+      for (const scrolled of [false, true]) {
+        if (scrolled) await page.evaluate(() => window.scrollTo(0, 650));
+        const g = await geometry();
+        expect(g.sidebarRight).toBeLessThanOrEqual(g.paneLeft);
+        expect(g.textLeft).toBeGreaterThanOrEqual(g.paneLeft);
+        expect(g.textRight).toBeLessThanOrEqual(g.paneRight);
+        expect(g.sidebarScrollable).toBe(true);
+        if (layout === 'page') expect(g.centerDifference).toBeLessThan(1);
+      }
+      await page.evaluate(() => window.scrollTo(0, 0));
+      await page.setViewportSize({ width: width === 1920 ? 1160 : 1920, height: 900 });
+      const resized = await geometry();
+      expect(resized.sidebarRight).toBeLessThanOrEqual(resized.textLeft);
+      await page.setViewportSize({ width, height: width === 760 ? 600 : 900 });
+      await clickMenu(page, '[data-v2="find"]');
+      await expect.poll(async () => { const g = await geometry(); return g.sidebarBottom <= g.footerTop; }).toBe(true);
+      await page.locator('[data-find="close"]').click();
+      await page.screenshot({ path: `artifacts/ui-2.6.1-outline-${layout}-${width}.png` });
+      await clickMenu(page, '[data-v2="source"]');
+      const sourceGeometry = await geometry();
+      expect(sourceGeometry.sidebarRight).toBeLessThan(sourceGeometry.textLeft);
+      await expect(page.locator('#source-editor')).toHaveValue(source);
+      await clickMenu(page, '[data-v2="source"]');
+      await clickMenu(page, '[data-v2="outline"]');
+      await expect(page.locator('#outline')).toBeHidden();
+      expect(await page.locator('main').evaluate(node => node.getBoundingClientRect().width)).toBe(originalWidth);
+      expect(await out(page)).toBe(source);
+      expect(await page.evaluate(() => window.markdownEditor.dirty)).toBe(false);
+    });
+  }
+}
 test('recovery payload includes pending source edits and original saved baseline', async ({ page }) => {
   await load(page, 'Original\n'); await clickMenu(page, '[data-v2="source"]'); await page.locator('#source-editor').fill('Unsaved\n');
   const result = await page.evaluate(() => window.markdownEditor.receive({ type: 'recovery' })); expect(result.markdown).toBe('Unsaved\n'); expect(result.savedMarkdown).toBe('Original\n');

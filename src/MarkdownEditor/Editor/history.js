@@ -28,7 +28,7 @@ export class History {
   }
   commit(kind = 'command') {
     const next = this.capture();
-    if (next.document.html === this.present.document.html && next.document.source === this.present.document.source) return;
+    if (next.document.html === this.present.document.html && next.document.source === this.present.document.source && JSON.stringify(next.document.profile) === JSON.stringify(this.present.document.profile)) return;
     const now = performance.now();
     const grouping = kind === 'typing' && this.kind === kind && now - this.time < 650;
     if (!grouping) this.past.push(this.present);

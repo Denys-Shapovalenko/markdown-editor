@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/MarkdownEditor/DocumentDocx.cs" Link="DocumentDocx.cs" />
+    <Compile Include="../../src/MarkdownEditor/Compatibility.cs" Link="Compatibility.cs" />
+    <Compile Include="../../src/Shared/Localization.cs" Link="Localization.cs" />
+    <EmbeddedResource Include="../../src/Shared/strings.tsv" LogicalName="MarkdownEditor.strings.tsv" />
+    <PackageReference Include="DocumentFormat.OpenXml" Version="3.3.0" PrivateAssets="all" />
+  </ItemGroup>
+</Project>

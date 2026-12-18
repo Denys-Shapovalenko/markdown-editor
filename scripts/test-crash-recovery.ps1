@@ -24,7 +24,7 @@ Stop-Process -Id $child.Id -Force
 $child.WaitForExit()
 $recoveryDir = Join-Path $testRoot 'Recovery'
 $drafts = @(Get-ChildItem -LiteralPath $recoveryDir -Filter '*.json' -File)
-if ($drafts.Count -eq 0) { throw 'Crash did not leave a recovery draft.' }
+if ($drafts.Count -ne 3) { throw 'Crash did not leave a separate recovery draft for each of the three dirty tabs.' }
 $recover = Start-Process -FilePath $isolatedExe -WorkingDirectory $runFolder -ArgumentList @('--test-recover', ('"{0}"' -f $testRoot)) -WindowStyle Hidden -PassThru
 if (-not $recover.WaitForExit(60000)) {
     Stop-Process -Id $recover.Id -Force -ErrorAction SilentlyContinue
@@ -34,5 +34,6 @@ if ($recover.ExitCode -ne 0) { throw "Recovery validation exit code: $($recover.
 $resultFile = Join-Path $testRoot 'recovery-result.json'
 $result = Get-Content -LiteralPath $resultFile -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $result.success -or -not $result.dirty -or -not $result.originalUnchanged -or $result.markdown -notmatch 'Unsaved edit') { throw "Recovery validation failed: $(ConvertTo-Json $result -Compress)" }
+if ($result.recoveredTabs -ne 3) { throw 'Recovery did not restore all three tabs.' }
 if ((Get-Content -LiteralPath $original -Raw -Encoding UTF8) -ne $originalBefore) { throw 'The original document changed during recovery.' }
-Write-Output "Passed: forced process termination restored the unsaved edit; original file remained unchanged. ($runFolder)"
+Write-Output "Passed: forced process termination restored all three tab drafts and profiles; original files remained unchanged. ($runFolder)"

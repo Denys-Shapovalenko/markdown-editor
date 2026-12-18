@@ -1,4 +1,5 @@
 using System.Text;
+using System.Text.Json;
 using MarkdownEditor;
 
 var directory = Path.GetFullPath(Path.Combine("artifacts", "file-tests", Guid.NewGuid().ToString("N")));
@@ -6,6 +7,12 @@ Directory.CreateDirectory(directory);
 int passed = 0;
 void Check(bool condition) { if (!condition) throw new Exception("Assertion failed"); passed++; }
 void Throws(Action action) { try { action(); } catch (Exception e) when (e is IOException or DecoderFallbackException) { passed++; return; } throw new Exception("Expected file operation failure"); }
+foreach (var culture in new[] { "uk", "uk-UA", "ru", "ru-RU", "RU-UA" }) Check(L.SelectLanguage(culture) == "uk");
+foreach (var culture in new[] { "", "en", "en-US", "de-DE", "fr-FR", "ukulele" }) Check(L.SelectLanguage(culture) == "en");
+Check(L.ForLanguage("ru-RU", "Save") == "Зберегти");
+Check(L.ForLanguage("en-US", "Save") == "Save");
+Check(L.ForLanguage("uk-UA", "Row {0} · column {1}", 2, 3) == "Рядок 2 · стовпець 3");
+Check(L.ForLanguage("uk-UA", "Unknown resource") == "Unknown resource");
 var text = "# Привіт\r\n\r\n**Український текст**\r\n";
 Check(DocumentFiles.Decode(Encoding.UTF8.GetBytes(text)) == text);
 Check(DocumentFiles.Decode(Encoding.UTF8.GetPreamble().Concat(Encoding.UTF8.GetBytes(text)).ToArray()) == text);
@@ -33,6 +40,14 @@ var draft = new RecoveryDraft(1, path, "Unsaved Привіт", "Saved", Encoding
 store.Write(draft);
 var otherSession = new RecoveryStore(recoveryRoot);
 var available = otherSession.Available(); Check(available.Count == 1); Check(available[0].Draft.Markdown == draft.Markdown); Check(available[0].Draft.DiskBytes!.SequenceEqual(draft.DiskBytes!));
+Check(available[0].Draft.Profile is null);
+using (var profile = JsonDocument.Parse("{\"id\":\"mkdocs\",\"extensions\":[\"math\",\"tables\"]}"))
+{
+    store.Write(draft with { Profile = profile.RootElement.Clone() });
+    Check(otherSession.Available().Single().Draft.Profile!.Value.GetProperty("id").GetString() == "mkdocs");
+    Check(otherSession.Available().Single().Draft.Profile!.Value.GetProperty("extensions").GetArrayLength() == 2);
+}
+using (var invalidProfile = JsonDocument.Parse("{\"id\":\"unknown\",\"extensions\":[]}")) Throws(() => store.Write(draft with { Profile = invalidProfile.RootElement.Clone() }));
 store.Write(draft with { Markdown = "Latest" }); Check(otherSession.Available().Single().Draft.Markdown == "Latest");
 using (var process = System.Diagnostics.Process.GetCurrentProcess()) store.Write(draft with { ProcessId = process.Id, ProcessStartedTicks = process.StartTime.ToUniversalTime().Ticks });
 Check(otherSession.Available().Count == 0);
@@ -53,4 +68,22 @@ var targetFolder = Path.Combine(directory, "saved-as"); Directory.CreateDirector
 DocumentImages.CopyForSaveAs(path, targetDocument, [relative]); Check(DocumentImages.Read(targetDocument, relative)!.Value.Bytes.SequenceEqual(new byte[] { 137, 80, 78, 71 }));
 File.WriteAllBytes(DocumentImages.Resolve(targetDocument, relative)!, [1]); Throws(() => DocumentImages.CopyForSaveAs(path, targetDocument, [relative]));
 Check(DocumentImages.EmbedHtml($"<img src=\"{relative}\">", path).Contains("data:image/png;base64,"));
-Console.WriteLine($"Passed {passed} file/encoding/conflict assertions.");
+const string diagramImage = "<img src=\"data:image/svg+xml;charset=utf-8,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E\">";
+Check(DocumentImages.EmbedHtml(diagramImage, null) == diagramImage);
+var workspace = Path.Combine(directory, "workspace"); Directory.CreateDirectory(workspace);
+Check(WorkspaceFiles.SourceVersion("Unicode 🙂\r\n") == "12:54110634");
+var workspaceDocument = Path.Combine(workspace, "note.md"); File.WriteAllText(workspaceDocument, "# Workspace\n");
+File.WriteAllText(Path.Combine(workspace, "UPPER.MD"), "Upper\n");
+File.WriteAllText(Path.Combine(workspace, "ignored.txt"), "Not Markdown");
+var excluded = Path.Combine(workspace, "node_modules"); Directory.CreateDirectory(excluded); File.WriteAllText(Path.Combine(excluded, "excluded.md"), "Excluded");
+Check(WorkspaceFiles.Contains(workspace, workspaceDocument)); Check(!WorkspaceFiles.Contains(workspace, path));
+Check(!WorkspaceFiles.Contains(workspace, Path.Combine(workspace, "ignored.txt")));
+var workspaceSnapshot = WorkspaceFiles.Read(workspace);
+Check(workspaceSnapshot.Files.Count == 2); Check(!workspaceSnapshot.Limited); Check(workspaceSnapshot.Skipped == 0);
+Check(workspaceSnapshot.Files.Single(file => file.path == workspaceDocument).markdown == "# Workspace\n");
+File.WriteAllText(Path.Combine(workspace, "large.md"), new string('x', DocumentFiles.MaxBytes + 1));
+Check(WorkspaceFiles.Read(workspace).Skipped == 1);
+var nestedWorkspace = Path.Combine(workspace, "nested"); Directory.CreateDirectory(nestedWorkspace);
+for (var index = 0; index < 501; index++) File.WriteAllText(Path.Combine(nestedWorkspace, index + ".md"), "Tiny");
+Check(WorkspaceFiles.Read(workspace).Limited); Check(WorkspaceFiles.Read(workspace).Files.Count == 500);
+Console.WriteLine($"Passed {passed} file/encoding/conflict/workspace assertions.");
